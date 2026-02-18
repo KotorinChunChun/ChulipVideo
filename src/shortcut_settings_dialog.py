@@ -7,6 +7,11 @@ import re
 if TYPE_CHECKING:
     from shortcut_manager import ShortcutManager
 
+import threading
+import queue
+from pynput import mouse, keyboard
+import overlay_utils
+
 
 class ShortcutSettingsDialog(tk.Toplevel):
     """ショートカットキーの有効/無効を設定するダイアログ."""
@@ -44,6 +49,17 @@ class ShortcutSettingsDialog(tk.Toplevel):
         
         # 呼び出し元をブロック
         self.wait_window(self)
+
+    def _cleanup(self):
+        """終了時のクリーンアップ"""
+        if hasattr(self, 'test_running') and self.test_running:
+            self._stop_test()
+
+    def destroy(self):
+        self._cleanup()
+        if self.shortcut_manager:
+              self.shortcut_manager.load()
+        super().destroy()
 
     def _build_ui(self):
         # 左右ペイン
@@ -220,6 +236,25 @@ class ShortcutSettingsDialog(tk.Toplevel):
         # 全無効の色: #f0f0f0 (disabled)
         tk.Button(f_btn_all, text="表示中のキーをすべて有効", command=lambda: self._set_all_visible(True), width=24, bg="#ccffcc").pack(fill=tk.X, pady=1)
         tk.Button(f_btn_all, text="表示中のキーをすべて無効", command=lambda: self._set_all_visible(False), width=24, bg="#cccccc").pack(fill=tk.X, pady=1)
+
+        # = 入力テストエリア =
+        lf_test = tk.LabelFrame(right_frame, text="入力テスト (キー名確認)")
+        lf_test.pack(fill=tk.X, padx=5, pady=5)
+        
+        f_test_row = tk.Frame(lf_test)
+        f_test_row.pack(fill=tk.X, padx=5, pady=5)
+        
+        self.var_test_mode = tk.BooleanVar(value=False)
+        self.btn_test_start = tk.Checkbutton(f_test_row, text="テスト開始", variable=self.var_test_mode, command=self._toggle_test_mode, indicatoron=False, selectcolor="#ffcc00", width=12)
+        self.btn_test_start.pack(side=tk.LEFT, padx=5)
+        
+        tk.Label(f_test_row, text="検出された入力:").pack(side=tk.LEFT, padx=5)
+        self.var_test_result = tk.StringVar(value="")
+        entry_result = tk.Entry(f_test_row, textvariable=self.var_test_result, state="readonly", font=("", 11, "bold"))
+        entry_result.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        
+        self.lbl_test_status = tk.Label(f_test_row, text="", fg="blue")
+        self.lbl_test_status.pack(side=tk.LEFT, padx=5)
 
         # = フッター =
         footer_frame = tk.Frame(self)
@@ -454,9 +489,201 @@ class ShortcutSettingsDialog(tk.Toplevel):
             self.shortcut_manager.update_shortcut(key, enabled, enabled)
         self._refresh_list()
 
+    def _cleanup(self):
+        # テストモードが有効な場合は停止する
+        if hasattr(self, 'test_running') and self.test_running:
+            self._stop_test()
+
     def _save(self):
+        self._cleanup()
         self.shortcut_manager.save()
-        self.destroy()
+        # save() 成功時は load() リセットは不要なので、
+        # 親クラスの destroy ではなく super().destroy() を呼ぶが、
+        # self.destroy() がオーバーライドされているため、
+        # shortcut_manager.load() が呼ばれないようにフラグ制御するか、
+        # あるいはここで self.shortcut_manager = None にしてしまう手もある。
+        # シンプルに:
+        self.shortcut_manager = None # リロード回避
+        super().destroy()
+
+    # --- Test Mode Logic ---
+    def _toggle_test_mode(self):
+        if self.var_test_mode.get():
+            self._start_test()
+        else:
+            self._stop_test()
+            
+    def _start_test(self):
+        self.test_running = True
+        self.test_queue = queue.Queue()
+        self.lbl_test_status.config(text="監視中...")
+        self.var_test_result.set("")
+        
+        # マウスリスナー
+        self.mouse_listener = mouse.Listener(
+            on_click=self._on_pynput_click,
+            on_scroll=self._on_pynput_scroll
+        )
+        self.mouse_listener.start()
+        
+        # キーボードリスナー
+        self.key_listener = keyboard.Listener(
+            on_press=self._on_pynput_key_press,
+            on_release=self._on_pynput_key_release
+        )
+        self.key_listener.start()
+        
+        # 現在の押下キーセット
+        self.pressed_keys = set()
+        
+        self._check_test_queue()
+        
+    def _stop_test(self):
+        self.test_running = False
+        if hasattr(self, 'mouse_listener') and self.mouse_listener:
+            self.mouse_listener.stop()
+            self.mouse_listener = None
+        if hasattr(self, 'key_listener') and self.key_listener:
+            self.key_listener.stop()
+            self.key_listener = None
+        self.lbl_test_status.config(text="停止")
+        self.var_test_mode.set(False)
+
+    def _check_test_queue(self):
+        if not self.test_running: return
+        try:
+            while True:
+                msg = self.test_queue.get_nowait()
+                self.var_test_result.set(msg)
+                
+                # リスト内の該当行を選択状態にする（視覚的フィードバック）
+                if msg:
+                     # 完全一致で探す
+                     found = False
+                     for item_id in self.tree.get_children():
+                         vals = self.tree.item(item_id, "values")
+                         # vals[0] matches msg? 
+                         # msg might be "Ctrl+C" or "ホイール▲" (Japanese)
+                         # We need to match with self.tree's Key (English style usually)
+                         # Wait, overlay_utils gives "ホイール▲".
+                         # shortcut_manager key is "Wheel-Up".
+                         # I should detect "Wheel-Up" and show it.
+                         pass
+        except queue.Empty:
+            pass
+        self.after(100, self._check_test_queue)
+
+    def _on_pynput_click(self, x, y, button, pressed):
+        try:
+            if not self.test_running or not pressed: return
+            btn_str = ""
+            # まず名前ベースで判定（最も確実）
+            btn_name = getattr(button, 'name', '')
+            if btn_name == 'left': btn_str = "L-Click"
+            elif btn_name == 'right': btn_str = "R-Click"
+            elif btn_name == 'middle': btn_str = "M-Click"
+            elif btn_name == 'x1': btn_str = "X1-Click"
+            elif btn_name == 'x2': btn_str = "X2-Click"
+            elif btn_name == 'unknown':
+                # vk コードで判定を試みる
+                vk = getattr(button, 'vk', None) or getattr(button, '_value_', None)
+                if vk:
+                    # VK_XBUTTON1=0x05, VK_XBUTTON2=0x06 (pynputの内部表現で変わる場合がある)
+                    # pynput の Button の value はタプル (msg, data, ...) の場合もある
+                    print(f"[InputTest] unknown button: vk={vk}, value={button.value}")
+                    btn_str = f"Unknown({vk})"
+            
+            if not btn_str:
+                # enum比較にフォールバック
+                try:
+                    if button == mouse.Button.left: btn_str = "L-Click"
+                    elif button == mouse.Button.right: btn_str = "R-Click"
+                    elif button == mouse.Button.middle: btn_str = "M-Click"
+                    elif button == mouse.Button.x1: btn_str = "X1-Click"
+                    elif button == mouse.Button.x2: btn_str = "X2-Click"
+                except Exception:
+                    btn_str = f"Unknown({button})"
+            
+            if btn_str:
+                self._put_combined_input(btn_str)
+        except Exception as e:
+            print(f"[InputTest] _on_pynput_click エラー: {e}")
+
+    def _on_pynput_scroll(self, x, y, dx, dy):
+        try:
+            if not self.test_running: return
+            if dy > 0: self._put_combined_input("Wheel-Up")
+            elif dy < 0: self._put_combined_input("Wheel-Down")
+        except Exception as e:
+            print(f"[InputTest] _on_pynput_scroll エラー: {e}")
+
+    def _on_pynput_key_press(self, key):
+        try:
+            if not self.test_running: return
+            # pynput key to string
+            k_str = self._pynput_key_to_str(key)
+            if k_str:
+                if k_str in ["Ctrl", "Alt", "Shift", "Win"]:
+                    self.pressed_keys.add(k_str)
+                else:
+                    self._put_combined_input(k_str)
+        except Exception as e:
+            print(f"[InputTest] _on_pynput_key_press エラー: {e}")
+
+    def _on_pynput_key_release(self, key):
+        try:
+            if not self.test_running: return
+            k_str = self._pynput_key_to_str(key)
+            if k_str and k_str in self.pressed_keys:
+                self.pressed_keys.remove(k_str)
+        except Exception as e:
+            print(f"[InputTest] _on_pynput_key_release エラー: {e}")
+
+    def _pynput_key_to_str(self, key):
+        if isinstance(key, keyboard.KeyCode):
+            if key.char: return key.char.upper()
+            # vk check?
+            return str(key)
+        elif isinstance(key, keyboard.Key):
+            map_ = {
+                keyboard.Key.ctrl_l: "Ctrl", keyboard.Key.ctrl_r: "Ctrl",
+                keyboard.Key.alt_l: "Alt", keyboard.Key.alt_r: "Alt",
+                keyboard.Key.shift_l: "Shift", keyboard.Key.shift_r: "Shift",
+                keyboard.Key.cmd: "Win", keyboard.Key.cmd_l: "Win", keyboard.Key.cmd_r: "Win",
+                keyboard.Key.enter: "Enter", keyboard.Key.esc: "Esc",
+                keyboard.Key.space: "Space", keyboard.Key.backspace: "BS",
+                keyboard.Key.tab: "Tab", keyboard.Key.delete: "Del",
+                keyboard.Key.up: "Up", keyboard.Key.down: "Down",
+                keyboard.Key.left: "Left", keyboard.Key.right: "Right",
+                keyboard.Key.page_up: "PageUp", keyboard.Key.page_down: "PageDown",
+                keyboard.Key.home: "Home", keyboard.Key.end: "End",
+                keyboard.Key.insert: "Insert", keyboard.Key.print_screen: "PrintScreen",
+                keyboard.Key.pause: "Pause", keyboard.Key.caps_lock: "CapsLock"
+            }
+            # F1-F12
+            for i in range(1, 13):
+                map_[getattr(keyboard.Key, f"f{i}")] = f"F{i}"
+                
+            return map_.get(key, "")
+        return ""
+
+    def _put_combined_input(self, action):
+        """修飾キー + アクション の文字列を作って表示"""
+        # 順序: Ctrl, Shift, Alt, Win
+        mods = []
+        if "Ctrl" in self.pressed_keys: mods.append("Ctrl")
+        if "Shift" in self.pressed_keys: mods.append("Shift")
+        if "Alt" in self.pressed_keys: mods.append("Alt")
+        if "Win" in self.pressed_keys: mods.append("Win")
+        
+        parts = mods + [action]
+        combo = "+".join(parts)
+        
+        # 表示 (Overlay Utilsで変換して見やすくする？)
+        # ユーザーは「キー名」と「オーバーレイ表示」の両方を知りたいかもしれないが、
+        # ここはショートカット設定なので「キー名(Key)」を表示すべき。
+        # つまり generated_all_shortcuts の 'key' と一致するもの。
+        self.test_queue.put(combo)
 
     def destroy(self):
         # キャンセル（または×ボタン）の場合、保存せずに閉じる
@@ -467,7 +694,8 @@ class ShortcutSettingsDialog(tk.Toplevel):
         #  一番簡単なのは、変更をメモリに即反映せず、保存時に反映することだが、
         #  リスト更新のためにメモリ反映が必要だった。
         #  よって、保存されなかった場合はリロードして元に戻すのが安全。)
-        if self.shortcut_manager:
+        self._cleanup() # Ensure test mode is stopped
+        if self.shortcut_manager: # self.shortcut_manager might be None if saved
              # saveメソッドが呼ばれるとファイル更新される。
              # ここでは簡易判定が難しいので、常にリロードしてしまうと、
              # Save -> File Saved -> Reload (from File) -> OK.

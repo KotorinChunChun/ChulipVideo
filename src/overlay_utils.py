@@ -58,9 +58,26 @@ def get_input_display_text(click: str, keys: str) -> str:
     modifiers_found = sorted(list(set(modifiers_found)), key=lambda x: modifier_order.index(x) if x in modifier_order else 99)
     
     if click and click != "None":
-        if "L" in click: mouse_found.append("左クリック")
-        if "R" in click: mouse_found.append("右クリック")
-        if "M" in click: mouse_found.append("中クリック")
+        # カンマ区切りのアクション名形式に対応 (例: "L-Click,Wheel-Up")
+        click_parts = [c.strip() for c in click.split(",") if c.strip()]
+        action_map = {
+            "L-Click": "左クリック",
+            "R-Click": "右クリック",
+            "M-Click": "中クリック",
+            "X1-Click": "戻る",
+            "X2-Click": "進む",
+            "Wheel-Up": "ホイール▲",
+            "Wheel-Down": "ホイール▼",
+        }
+        for cp in click_parts:
+            display = action_map.get(cp)
+            if display:
+                mouse_found.append(display)
+            else:
+                # 旧形式との後方互換 (TSVファイルの古いデータ用)
+                if "L" in cp: mouse_found.append("左クリック")
+                if "R" in cp: mouse_found.append("右クリック")
+                if "M" in cp: mouse_found.append("中クリック")
 
     combined_parts = modifiers_found + mouse_found + other_keys_found
     
@@ -122,9 +139,11 @@ def draw_mouse_overlay(
     # 1. 進行中のクリック表現 (押しっぱなし)
     if click_info and click_info != "None":
         c_cfg = None
-        if "L" in click_info: c_cfg = m_cfg.get("click_left")
-        elif "R" in click_info: c_cfg = m_cfg.get("click_right")
-        elif "M" in click_info: c_cfg = m_cfg.get("click_middle")
+        if "L-Click" in click_info: c_cfg = m_cfg.get("click_left")
+        elif "R-Click" in click_info: c_cfg = m_cfg.get("click_right")
+        elif "M-Click" in click_info: c_cfg = m_cfg.get("click_middle")
+        elif "X1-Click" in click_info: c_cfg = m_cfg.get("click_x1", {"color": "#FF00FF", "width": 3, "shape": "circle"})
+        elif "X2-Click" in click_info: c_cfg = m_cfg.get("click_x2", {"color": "#FF00FF", "width": 3, "shape": "circle"})
 
         if c_cfg:
             color_hex = c_cfg.get("color", "#FFFF00")
@@ -335,6 +354,8 @@ def draw_input_overlay(
         if "左クリック" in raw_text: box_outline_color_hex = m_cfg.get("click_left", {}).get("color", "#FF0000")
         elif "右クリック" in raw_text: box_outline_color_hex = m_cfg.get("click_right", {}).get("color", "#0000FF")
         elif "中クリック" in raw_text: box_outline_color_hex = m_cfg.get("click_middle", {}).get("color", "#00FF00")
+        elif "戻る" in raw_text: box_outline_color_hex = m_cfg.get("click_x1", {}).get("color", "#FF00FF")
+        elif "進む" in raw_text: box_outline_color_hex = m_cfg.get("click_x2", {}).get("color", "#FF00FF")
         
         c_box_outline = _hex_to_rgba(box_outline_color_hex, font_alpha) if box_outline_color_hex else None
         c_text_outline = _hex_to_rgba(base_outline_color_hex, font_alpha) if base_outline_color_hex else None
@@ -423,3 +444,74 @@ class InputHistoryManager:
             if 0 <= age <= fade_duration:
                 active.append((text, age))
         return active
+
+
+class InputStateTracker:
+    """入力状態を追跡し、ダブルクリックなどの判定を行って表示テキストを生成するクラス."""
+
+    def __init__(self) -> None:
+        # ボタンごとの最終押下時刻 {btn_name: timestamp}
+        self.last_press_time: Dict[str, float] = {}
+        # ボタンごとのクリック回数（短時間連打） {btn_name: count}
+        self.click_counts: Dict[str, int] = {}
+        # 前フレームの押下ボタンセット
+        self.prev_buttons: Set[str] = set()
+        
+        # ダブルクリック判定閾値 (秒)
+        self.DOUBLE_CLICK_THRESHOLD = 0.35
+
+    def process_input(self, timestamp: float, click_info: str, keys_info: str) -> str:
+        """
+        入力情報を受け取り、ダブルクリック判定を行って表示用テキストを返す.
+        
+        Args:
+            timestamp: 現在のタイムスタンプ (秒)
+            click_info: "L-Click,R-Click" などのクリック情報文字列
+            keys_info: "Ctrl,C" などのキー情報文字列
+            
+        Returns:
+            表示用テキスト (例: "左ダブルクリック + Ctrl")
+        """
+        # 現在押されているボタンのセット
+        current_buttons: Set[str] = set()
+        if click_info and click_info != "None":
+            parts = [c.strip() for c in click_info.split(",")]
+            current_buttons = set(parts)
+
+        # 新たに押されたボタン (Press)
+        new_presses = current_buttons - self.prev_buttons
+        
+        # 対象ボタン
+        target_buttons = ["L-Click", "R-Click", "M-Click"]
+        
+        for btn in target_buttons:
+            if btn in new_presses:
+                # 押された瞬間
+                last_time = self.last_press_time.get(btn, -1.0)
+                
+                # 前回押下から閾値以内ならカウントアップ
+                if last_time >= 0 and (timestamp - last_time < self.DOUBLE_CLICK_THRESHOLD):
+                    self.click_counts[btn] = self.click_counts.get(btn, 1) + 1
+                else:
+                    self.click_counts[btn] = 1 # リセット
+                
+                self.last_press_time[btn] = timestamp
+            
+            # ボタンが離されている間、時間が経ちすぎたらカウントリセットする？
+            # 次のプレス時に判定すれば良いのでここでは不要。
+        
+        # ベースのテキスト取得
+        display_text = get_input_display_text(click_info, keys_info)
+        
+        # 置換処理 (現在押されているボタンのみ書き換え対象)
+        if "L-Click" in current_buttons and self.click_counts.get("L-Click", 0) >= 2:
+            display_text = display_text.replace("左クリック", "左ダブルクリック")
+        
+        if "R-Click" in current_buttons and self.click_counts.get("R-Click", 0) >= 2:
+            display_text = display_text.replace("右クリック", "右ダブルクリック")
+            
+        if "M-Click" in current_buttons and self.click_counts.get("M-Click", 0) >= 2:
+            display_text = display_text.replace("中クリック", "中ダブルクリック")
+
+        self.prev_buttons = current_buttons
+        return display_text

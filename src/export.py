@@ -184,6 +184,7 @@ class ExportMixin:
 
             # Overlay用
             history_manager = overlay_utils.InputHistoryManager()
+            input_tracker = overlay_utils.InputStateTracker()
             last_search_idx = 0
             
             from utils import get_safe_crop
@@ -233,7 +234,7 @@ class ExportMixin:
                         if is_matches_prev_next:
                              rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
                              pil = Image.fromarray(rgb)
-                             last_search_idx = self._draw_overlay_on_image(pil, t, history_manager, last_search_idx, vx1, vy1)
+                             last_search_idx = self._draw_overlay_on_image(pil, t, history_manager, input_tracker, last_search_idx, vx1, vy1)
                              crop_overlay = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
 
                         # 直前に出力したフレームとも比較 (比較はオーバーレイ無しの raw frame で行う)
@@ -513,8 +514,8 @@ class ExportMixin:
                 
                 frame_count = 0
                 
-                # Overlay用
                 history_manager = overlay_utils.InputHistoryManager()
+                input_tracker = overlay_utils.InputStateTracker()
                 last_search_idx = 0
                 
                 from utils import get_safe_crop
@@ -531,7 +532,7 @@ class ExportMixin:
                             if getattr(self, 'embed_overlay_var', None) and self.embed_overlay_var.get():
                                 rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
                                 pil = Image.fromarray(rgb)
-                                last_search_idx = self._draw_overlay_on_image(pil, t, history_manager, last_search_idx, vx1, vy1)
+                                last_search_idx = self._draw_overlay_on_image(pil, t, history_manager, input_tracker, last_search_idx, vx1, vy1)
                                 crop = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
 
                             # サイズが合わない場合はリサイズ (端数の関係でズレることがある)
@@ -650,7 +651,7 @@ class ExportMixin:
         import threading
         threading.Thread(target=_run_export, daemon=True).start()
 
-    def _draw_overlay_on_image(self, img_pil, current_time, history_manager, last_idx, offset_x=0, offset_y=0):
+    def _draw_overlay_on_image(self, img_pil, current_time, history_manager, input_tracker, last_idx, offset_x=0, offset_y=0):
         """画像にマウスと入力履歴のオーバーレイを描画する helper"""
         if not hasattr(self, 'trajectory_data') or not self.trajectory_data:
             return last_idx
@@ -739,7 +740,8 @@ class ExportMixin:
             for k in range(start_search, best_idx + 1):
                 row = self.trajectory_data[k]
                 t_row, _, _, click_row, keys_row = row
-                disp_text = overlay_utils.get_input_display_text(click_row, keys_row)
+                t_row, _, _, click_row, keys_row = row
+                disp_text = input_tracker.process_input(t_row, click_row, keys_row)
                 history_manager.update(t_row, disp_text)
 
         # 字幕描画 (履歴があれば valid_mouse がなくても描画する)

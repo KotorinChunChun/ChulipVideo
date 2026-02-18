@@ -41,7 +41,7 @@ def generate_all_shortcuts() -> List[Dict]:
     base_keys.extend(special_keys)
     
     # マウスアクション (これらは単独 または 修飾キーとの組み合わせ)
-    mouse_actions = ["L-Click", "R-Click", "M-Click"]
+    mouse_actions = ["L-Click", "R-Click", "M-Click", "X1-Click", "X2-Click", "Wheel-Up", "Wheel-Down"]
     
     # 2. 組み合わせ生成
     

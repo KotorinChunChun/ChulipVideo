@@ -215,7 +215,7 @@ class InputOverlaySettingsDialog:
         ripple_frame = tk.Frame(right_col)
         ripple_frame.pack(fill=tk.BOTH, expand=True)
 
-        for btn_type, label in [("click_left", "左"), ("click_right", "右"), ("click_middle", "中")]:
+        for btn_type, label in [("click_left", "左"), ("click_right", "右"), ("click_middle", "中"), ("click_x1", "戻る(X1)"), ("click_x2", "進む(X2)")]:
             lf = tk.LabelFrame(ripple_frame, text=label, padx=10, pady=5, font=self.large_font)
             lf.pack(fill=tk.X, pady=2)
 
@@ -228,7 +228,7 @@ class InputOverlaySettingsDialog:
             btn_col = tk.Button(row, text=" ", width=3, height=1, font=self.btn_font)
             btn_col.config(command=lambda t=btn_type, b=btn_col: self._pick_ripple_color(t, b))
             btn_col.pack(side=tk.LEFT, padx=2)
-            default_col = "#FF0000" if "left" in btn_type else ("#0000FF" if "right" in btn_type else "#00FF00")
+            default_col = self._get_default_color_for_btn(btn_type)
             current_col = self.m_cfg.get(btn_type, {}).get("color", default_col)
             self._update_color_btn(btn_col, current_col)
 
@@ -255,6 +255,14 @@ class InputOverlaySettingsDialog:
             sp_dur.config(command=lambda t=btn_type, v=var_dur: self._update_ripple_val(t, "ripple_duration", v))
             sp_dur.pack(side=tk.LEFT, padx=2)
             sp_dur.bind("<KeyRelease>", lambda e, t=btn_type, v=var_dur: self._update_ripple_val(t, "ripple_duration", v))
+
+    def _get_default_color_for_btn(self, btn_type):
+        if "left" in btn_type: return "#FF0000"
+        if "right" in btn_type: return "#0000FF"
+        if "middle" in btn_type: return "#00FF00"
+        if "x1" in btn_type: return "#FF00FF"
+        if "x2" in btn_type: return "#FF00FF"
+        return "#FFFF00"
 
     def _build_theme_tab(self, parent):
         # テーマ設定（クロップ枠・ハンドル等）のタブ

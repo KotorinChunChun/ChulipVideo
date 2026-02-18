@@ -248,6 +248,8 @@ class CapchunScreenApp:
     def __init__(self, root: Optional[tk.Tk] = None, parent_app: Optional[VideoCropperApp] = None):
         self.window_utils = WindowUtils()
         self.recorder_logic = CapchunScreenLogic(self.window_utils)
+        self.recorder_logic.start_input_monitor()  # 入力モニター開始（プレビュー用）
+        self.input_tracker = overlay_utils.InputStateTracker()
 
         if root is None:
             self.root = tk.Tk()
@@ -508,6 +510,7 @@ class CapchunScreenApp:
         
         self.save_window_geometry()
         self.preview_active = False
+        self.recorder_logic.stop_input_monitor()  # 入力モニター停止
         
         if self.recorder_logic.is_recording:
             if messagebox.askyesno("確認", "録画中です。停止して閉じますか？", parent=self.root):
@@ -1164,7 +1167,7 @@ class CapchunScreenApp:
                             now_ts = time.time()
                             
                             # 1. 履歴更新
-                            display_text = overlay_utils.get_input_display_text(click_info, keys_str)
+                            display_text = self.input_tracker.process_input(now_ts, click_info, keys_str)
                             self.preview_input_manager.update(now_ts, display_text)
                             
                             # 2. 波紋トリガー判定 (離された瞬間のみ)
