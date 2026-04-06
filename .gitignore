@@ -58,3 +58,5 @@ build/
 # Keep config tracked: ChulipVideo_config.json should remain in repo unless you want it ignored
 ChulipVideo_config.json
 shortcuts.tsv
+test_export_output.srt
+test_export_output.txt

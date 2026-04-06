@@ -515,3 +515,359 @@ class InputStateTracker:
 
         self.prev_buttons = current_buttons
         return display_text
+
+
+def get_processed_inputs(trajectory_data: List[tuple]) -> List[Tuple[float, str]]:
+    """
+    trajectory_data から (timestamp, display_text) のリストを生成する.
+    InputStateTracker のロジック (ダブルクリック判定など) を適用する.
+    """
+    tracker = InputStateTracker()
+    results = []
+    
+    for row in trajectory_data:
+        # row: (t, frame, x, y, click, keys) or (t, x, y, click, keys)
+        # 末尾から取得
+        t = row[0]
+        keys = row[-1]
+        click = row[-2]
+        
+        text = tracker.process_input(t, click, keys)
+        if text:
+            results.append((t, text))
+            
+    return results
+
+
+
+def get_subtitle_intervals(
+    trajectory_data: List[tuple],
+    fade_duration: float = 1.0,
+    max_stack: int = 3
+) -> List[Tuple[float, float, List[str]]]:
+    """
+    字幕の表示区間と表示内容のリストを計算する.
+    
+    Returns:
+        List of (start_time, end_time, [line1, line2, ...])
+        line1 が最新 (UI上では配置によるが、ここでは論理的な順序として新しいデータ順)
+    """
+    # 1. すべての入力をテキスト化
+    events = get_processed_inputs(trajectory_data)
+    if not events:
+        return []
+
+    # 2. イベント点 (時刻) の収集
+    # 入力発生時刻 と 入力フェード終了時刻 が状態変化点になる
+    # ただし "連続入力による延長" を考慮する必要があるため、単純な予測は難しい。
+    # ここでは InputHistoryManager のロジックを時系列で回して、
+    # 状態（表示内容）が変化する区間を記録していくアプローチをとる。
+    
+    final_intervals = []
+    
+    current_history: List[Tuple[str, float]] = [] # (text, timestamp)
+    last_text = None
+    
+    # 評価すべき時刻のキュー (昇順)をイベントから作成
+    # (動的に追加される expire time も考慮するため、ループ内で next_t を決める)
+    
+    event_idx = 0
+    n_events = len(events)
+    
+    # 現在時刻
+    curr_t = events[0][0]
+    
+    while True:
+        # 1. その時刻における入力イベントを反映 (同時刻に複数ある場合すべて処理)
+        while event_idx < n_events and abs(events[event_idx][0] - curr_t) < 1e-9:
+            text = events[event_idx][1]
+            t = events[event_idx][0]
+            
+            if text == last_text:
+                # 延長: 最後の履歴のタイムスタンプを更新
+                if current_history and current_history[-1][0] == text:
+                    current_history[-1] = (text, t)
+            else:
+                # 新規追加
+                current_history.append((text, t))
+                last_text = text
+            
+            event_idx += 1
+        
+        # 3. 現在の表示内容を決定
+        active_lines = []
+        # history は古い順。reversed で新しい順に評価
+        for text, timestamp in reversed(current_history):
+            age = curr_t - timestamp
+            if 0 <= age <= fade_duration:
+                active_lines.append(text)
+        
+        # 最大表示数制限
+        if len(active_lines) > max_stack:
+            active_lines = active_lines[:max_stack]
+            
+        # 4. 次のイベント時刻を探す
+        next_t = float('inf')
+        
+        # A. 次の入力イベント
+        if event_idx < n_events:
+            next_t = min(next_t, events[event_idx][0])
+            
+        # B. 現在表示中の各項目のフェードアウト時刻
+        for text, timestamp in current_history:
+            expire_t = timestamp + fade_duration
+            if expire_t > curr_t + 1e-9: # 未来のエクスパイア
+                next_t = min(next_t, expire_t)
+        
+        # C. 終了判定
+        if next_t == float('inf'):
+             break
+        
+        # 5. 区間登録 (curr_t ～ next_t)
+        if active_lines:
+            if final_intervals and \
+               abs(final_intervals[-1][1] - curr_t) < 1e-9 and \
+               final_intervals[-1][2] == active_lines:
+                # 延長
+                final_intervals[-1] = (final_intervals[-1][0], next_t, active_lines)
+            else:
+                final_intervals.append((curr_t, next_t, active_lines))
+                
+        # 時間を進める
+        curr_t = next_t
+        
+    return final_intervals
+
+
+def _is_playback_allowed(
+    click: str,
+    keys: str,
+    shortcut_manager: Any
+) -> bool:
+    """
+    指定された入力が再生（表示）許可されているか判定する.
+    shortcut_manager が None の場合は全て許可とみなす.
+    """
+    if not shortcut_manager:
+        return True
+    
+    # マウス+キーの複合文字列を作成して判定する
+    # overlay_utils.get_input_display_text と似たロジックだが、
+    # shortcut_manager.is_allowed_playback が期待する形式 ("Ctrl+C", "L-Click" 等) に合わせる
+    
+    modifiers_base = ["Ctrl", "Shift", "Alt", "Win"]
+    mods = []
+    others = []
+    
+    if keys and keys != "None":
+        k_list = [k.strip() for k in keys.split(",") if k.strip()]
+        for k in k_list:
+            if k in modifiers_base:
+                mods.append(k)
+            else:
+                if len(k) == 1 and k.isalpha():
+                    k = k.upper()
+                others.append(k)
+    
+    # ソート (Ctrl, Shift, Alt, Win)
+    mods.sort(key=lambda x: modifiers_base.index(x) if x in modifiers_base else 99)
+    
+    # クリック
+    clicks = []
+    if click and click != "None":
+        clicks = [c.strip() for c in click.split(",") if c.strip()]
+
+    # 判定対象の組み合わせリストを生成
+    # 例: Click="L-Click", Key="Ctrl" -> 判定対象は "Ctrl+L-Click" ?
+    # ShortcutManager は "Ctrl+L-Click" のような組み合わせキーを管理している。
+    # 複数キー同時押し(Ctrl+C) は "Ctrl+C" で1つのキーとして管理されている。
+    # マウスとキーの同時押しは... generate_all_shortcuts を見ると
+    # keys + mouse_action の組み合わせがある。
+    
+    # なので、Modifiers + (OtherKey OR MouseAction) の形を作る
+    
+    targets = []
+    
+    # 1. キー入力 (Clickがない場合、あるいはClickと独立して評価?)
+    # 通常、キーとマウスが同時記録されていれば、それは「修飾キー+クリック」の可能性が高い。
+    # しかし "A" と "L-Click" が同時なら "A+L-Click" ? そんなショートカットは定義されていない。
+    # 定義されているのは Modifiers + Key, または Modifiers + Mouse.
+    
+    # ここでは単純化して、
+    # - Modifiers + OtherKey があればそれを判定
+    # - Modifiers + ClickAction があればそれを判定
+    # いずれかが許可されていれば許可とする（あるいは全て許可？）
+    # 「再生が有効にされた入力のみ」 -> どちらか一方でも有効なら表示すべきか、
+    # 例えば「Ctrl」が有効、「左クリック」が無効の場合、「Ctrl+左クリック」はどうあるべきか。
+    # ShortcutManager上は "Ctrl+L-Click" という1つのエントリがある。
+    # なので「現在の入力全体」を表すキー文字列を構築して判定するのが正しい。
+    
+    # ケースA: Modifiers + Key
+    if others:
+        for k in others:
+            combo = "+".join(mods + [k])
+            targets.append(combo)
+    
+    # ケースB: Modifiers + Click
+    if clicks:
+        for c in clicks:
+            combo = "+".join(mods + [c])
+            targets.append(combo)
+            
+    # ケースC: Modifiers Only (KeyもClickもない)
+    if not others and not clicks and mods:
+        for m in mods:
+            targets.append(m)
+
+    if not targets:
+        return True # 何も入力がないフレーム(基本除外されるが念のため)
+
+    # ターゲットのうち1つでも有効なら表示する？
+    # それとも全て有効でないとダメ？
+    # 入力が複合している場合 (例: "Ctrl+C" と "L-Click" が同時)、
+    # 今のシステムでは別々のイベントとして扱いにくい(1行に入っている)。
+    # ユーザー意図としては「有効にしたアクションが見えたら表示」でしょう。
+    return any(shortcut_manager.is_allowed_playback(t) for t in targets)
+
+
+def generate_tsv_content(
+    trajectory_data: List[tuple],
+    start_time: float,
+    end_time: float,
+    shortcut_manager: Any,
+    fps: float = 30.0
+) -> str:
+    """
+    指定範囲、指定フィルタでTSV形式のテキストを生成する.
+    データ形式: time(tab)frame(tab)x(tab)y(tab)click(tab)keys
+    相対時刻(0.000開始)と、相対フレーム数に変換して出力する.
+    """
+    lines = []
+    
+    for row in trajectory_data:
+        t = row[0]
+        if not (start_time <= t <= end_time):
+            continue
+            
+        # データ構造の正規化
+        # (t, frame, x, y, click, keys) OR (t, x, y, click, keys)
+        if len(row) == 6:
+            _, _, x, y, click, keys = row
+        else:
+            _, x, y, click, keys = row
+        
+        # フィルタリング
+        if not _is_playback_allowed(click, keys, shortcut_manager):
+            continue
+            
+        # 相対計算
+        rel_t = t - start_time
+        rel_frame = int(rel_t * fps)
+        
+        # フォーマット: timestamp(0.3f), frame(int), x, y, click, keys
+        line = f"{rel_t:.3f}\t{rel_frame}\t{x}\t{y}\t{click}\t{keys}"
+        lines.append(line)
+        
+    return "\n".join(lines)
+
+
+def generate_vtt_content(
+    trajectory_data: List[tuple],
+    start_time: float,
+    end_time: float,
+    shortcut_manager: Any,
+    fade_duration: float,
+    max_stack: int
+) -> str:
+    """
+    WebVTT形式の字幕テキストを生成する.
+    SRTと似ているが、Headerが必要でタイムスタンプ形式が異なる.
+    """
+    def _sec_to_vtt_timestamp(sec: float) -> str:
+        m, s = divmod(sec, 60)
+        h, m = divmod(m, 60)
+        ms = int((s - int(s)) * 1000)
+        return f"{int(h):02d}:{int(m):02d}:{int(s):02d}.{ms:03d}"
+
+    # 1. フィルタリング
+    filtered_data = []
+    for row in trajectory_data:
+        click = row[-2]
+        keys = row[-1]
+        
+        if _is_playback_allowed(click, keys, shortcut_manager):
+            filtered_data.append(row)
+            
+    # 2. 区間計算
+    intervals = get_subtitle_intervals(filtered_data, fade_duration, max_stack)
+    
+    # 3. フォーマット
+    lines = ["WEBVTT", ""]
+    
+    for s, e, text_lines in intervals:
+        valid_s = max(s, start_time)
+        valid_e = min(e, end_time)
+        
+        if valid_s < valid_e:
+            rel_s = valid_s - start_time
+            rel_e = valid_e - start_time
+            block_text = "\n".join(text_lines)
+            
+            lines.append(f"{_sec_to_vtt_timestamp(rel_s)} --> {_sec_to_vtt_timestamp(rel_e)}")
+            lines.append(block_text)
+            lines.append("") # 空行
+            
+    return "\n".join(lines).strip()
+
+
+def generate_srt_content(
+    trajectory_data: List[tuple],
+    start_time: float,
+    end_time: float,
+    shortcut_manager: Any,
+    fade_duration: float,
+    max_stack: int
+) -> str:
+    """
+    SRT形式の字幕テキストを生成する.
+    フィルタリング、フェード、スタック考慮.
+    """
+    def _sec_to_srt_timestamp(sec: float) -> str:
+        m, s = divmod(sec, 60)
+        h, m = divmod(m, 60)
+        ms = int((s - int(s)) * 1000)
+        return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{ms:03d}"
+
+    # 1. フィルタリング
+    filtered_data = []
+    for row in trajectory_data:
+        click = row[-2]
+        keys = row[-1]
+        
+        # 区間計算のため、start_timeより前のデータも必要だが、
+        # 「再生が無効にされている入力」は計算からも除外すべき。
+        if _is_playback_allowed(click, keys, shortcut_manager):
+            filtered_data.append(row)
+            
+    # 2. 区間計算 (全期間で計算)
+    intervals = get_subtitle_intervals(filtered_data, fade_duration, max_stack)
+    
+    # 3. 指定期間分を抽出してフォーマット
+    srt_parts = []
+    count = 1
+    
+    for s, e, lines in intervals:
+        valid_s = max(s, start_time)
+        valid_e = min(e, end_time)
+        
+        if valid_s < valid_e:
+            rel_s = valid_s - start_time
+            rel_e = valid_e - start_time
+            text = "\n".join(lines)
+            
+            srt_parts.append(f"{count}")
+            srt_parts.append(f"{_sec_to_srt_timestamp(rel_s)} --> {_sec_to_srt_timestamp(rel_e)}")
+            srt_parts.append(f"{text}\n")
+            count += 1
+            
+    return "\n".join(srt_parts)

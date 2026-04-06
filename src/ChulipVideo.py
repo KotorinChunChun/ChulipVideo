@@ -172,7 +172,6 @@ class VideoCropperApp(SeekbarMixin, CropHandlerMixin, ExportMixin):
         self.trajectory_data = [] # list of (time, x, y)
         self.show_trajectory_var = tk.BooleanVar(value=self.global_config.get("show_trajectory", True))
         self.show_subtitle_var = tk.BooleanVar(value=self.global_config.get("show_subtitle", True))
-        self.embed_overlay_var = tk.BooleanVar(value=self.global_config.get("embed_overlay", False))
         self.allow_oversize_var = tk.BooleanVar(value=False)
 
         # UIを先に構築
@@ -680,10 +679,6 @@ class VideoCropperApp(SeekbarMixin, CropHandlerMixin, ExportMixin):
 
         self.chk_sub = tk.Checkbutton(left_overlay, text="マウス・キー入力字幕を表示", variable=self.show_subtitle_var, command=self.update_canvas_image, bg="#f5f5f5")
         self.chk_sub.pack(anchor=tk.W)
-
-        # 埋め込みチェックボックス
-        self.chk_embed = tk.Checkbutton(left_overlay, text="字幕等を動画へ埋め込み", variable=self.embed_overlay_var, bg="#f5f5f5")
-        self.chk_embed.pack(anchor=tk.W)
 
         # 右側: 詳細設定ボタン (高さは操作の軌跡いっぱいに)
         self.btn_overlay_settings = tk.Button(col_settings, text="⚙️ 詳細設定", command=self.open_overlay_settings, font=top_font, bg="#FFD700")

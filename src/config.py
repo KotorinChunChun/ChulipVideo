@@ -166,6 +166,14 @@ def load_global_config() -> dict[str, Any]:
                 "text_offset_y": -2,          # 文字の描画位置の微調整（負の数で上に移動）
                 "max_stack": 3,               # 最大表示数
                 "fade_duration": 1.0          # 入力を離してから文字が消えるまでの時間（秒）
+            },
+            
+            # エクスポート設定
+            "export_settings": {
+                "subtitles_embed": False,     # 字幕等を動画へ埋め込んで出力するかどうか
+                "export_tsv": True,           # 独自TSV形式を出力するか
+                "export_vtt": False,          # VTT形式を出力するか
+                "export_srt": False           # SRT形式を出力するか
             }
         },
         "window_x": None,
@@ -226,6 +234,44 @@ def load_global_config() -> dict[str, Any]:
             loaded_theme[k] = v
             should_update_file = True
     
+    # `export_settings` の補完
+    if "export_settings" not in loaded_theme:
+        loaded_theme["export_settings"] = {
+            "subtitles_embed": False,
+            "export_tsv": True,
+            "export_vtt": False,          # VTT形式を出力するか
+            "export_srt": False           # SRT形式を出力するか
+        }
+        should_update_file = True
+    else:
+        # 既存設定のマイグレーション
+        es = loaded_theme["export_settings"]
+        
+        # export_tts -> export_vtt
+        if "export_tts" in es:
+            val = es.pop("export_tts")
+            if "export_vtt" not in es:
+                es["export_vtt"] = val
+            should_update_file = True
+
+        # subtitle_format -> flags (Old config)
+        if "subtitle_format" in es:
+            fmt = es.pop("subtitle_format")
+            es["export_tsv"] = True # Default
+            if "export_vtt" not in es: es["export_vtt"] = (fmt == "tts")
+            es["export_srt"] = (fmt == "srt")
+            # フラグがない場合の初期化
+            if "export_tsv" not in es: es["export_tsv"] = True
+            if "export_vtt" not in es: es["export_vtt"] = False
+            if "export_srt" not in es: es["export_srt"] = False
+            should_update_file = True
+        else:
+            # フラグ欠損補完
+            if "export_tsv" not in es: es["export_tsv"] = True
+            if "export_vtt" not in es: es["export_vtt"] = False
+            if "export_srt" not in es: es["export_srt"] = False
+
+
     config_loaded["theme"] = loaded_theme
 
     # グローバル項目の補完

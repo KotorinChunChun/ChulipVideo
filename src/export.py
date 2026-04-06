@@ -59,6 +59,7 @@ class ExportMixin:
     """
     
     # 以下の属性は VideoCropperApp から継承される想定
+
     # cap: cv2.VideoCapture
     # video_filepath: str
     # video_filename: str
@@ -350,7 +351,20 @@ class ExportMixin:
         tk.Label(progress_win, text="ffmpeg で高品質 GIF を生成しています...").pack(padx=20, pady=20)
         pb = ttk.Progressbar(progress_win, mode='indeterminate', length=250)
         pb.pack(padx=20, pady=(0, 20))
+        pb.pack(padx=20, pady=(0, 20))
         pb.start()
+
+        # メインウィンドウの中央に配置
+        progress_win.update_idletasks()
+        win_w = progress_win.winfo_width()
+        win_h = progress_win.winfo_height()
+        root_x = self.root.winfo_x()
+        root_y = self.root.winfo_y()
+        root_w = self.root.winfo_width()
+        root_h = self.root.winfo_height()
+        pos_x = root_x + (root_w // 2) - (win_w // 2)
+        pos_y = root_y + (root_h // 2) - (win_h // 2)
+        progress_win.geometry(f"+{pos_x}+{pos_y}")
 
         def _run():
             try:
@@ -430,6 +444,14 @@ class ExportMixin:
         import threading
         threading.Thread(target=_run, daemon=True).start()
 
+    def _sec_to_srt_timestamp(self, sec: float) -> str:
+        """秒数をSRT形式のタイムスタンプ文字列に変換 (HH:MM:SS,mmm)"""
+        m, s = divmod(sec, 60)
+        h, m = divmod(m, 60)
+        ms = int((s - int(s)) * 1000)
+        return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{ms:03d}"
+
+
     def export_video(self) -> None:
         """赤枠範囲をstart時間からend時間まで動画ファイルとして出力する."""
         if not self.cap:
@@ -493,6 +515,18 @@ class ExportMixin:
         prog_label = tk.Label(progress_win, text="0 / 0")
         prog_label.pack(padx=20, pady=(0, 15))
 
+        # メインウィンドウの中央に配置
+        progress_win.update_idletasks()
+        win_w = progress_win.winfo_width()
+        win_h = progress_win.winfo_height()
+        root_x = self.root.winfo_x()
+        root_y = self.root.winfo_y()
+        root_w = self.root.winfo_width()
+        root_h = self.root.winfo_height()
+        pos_x = root_x + (root_w // 2) - (win_w // 2)
+        pos_y = root_y + (root_h // 2) - (win_h // 2)
+        progress_win.geometry(f"+{pos_x}+{pos_y}")
+
         def _run_export():
             try:
                 # VideoWriter の設定
@@ -518,6 +552,12 @@ class ExportMixin:
                 input_tracker = overlay_utils.InputStateTracker()
                 last_search_idx = 0
                 
+                # エクスポート設定の取得
+                theme = getattr(self, 'theme', {})
+                exp_settings = theme.get("export_settings", {})
+                do_embed = exp_settings.get("subtitles_embed", False)
+                sub_fmt = exp_settings.get("subtitle_format", "none")
+                
                 from utils import get_safe_crop
 
                 while t <= limit:
@@ -528,8 +568,8 @@ class ExportMixin:
                         crop = get_safe_crop(frm, (vx1, vy1, vx2, vy2), (0, 0, 0))
                         
                         if crop.size > 0:
-                            # Overlay適用 (埋め込みチェックボックスがONの場合のみ)
-                            if getattr(self, 'embed_overlay_var', None) and self.embed_overlay_var.get():
+                            # Overlay適用 (埋め込み設定がONの場合のみ)
+                            if do_embed:
                                 rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
                                 pil = Image.fromarray(rgb)
                                 last_search_idx = self._draw_overlay_on_image(pil, t, history_manager, input_tracker, last_search_idx, vx1, vy1)
@@ -548,88 +588,66 @@ class ExportMixin:
 
                 out.release()
                 
-                # 操作ログを抽出してTSV保存 (trajectory_data が存在する場合は常に実行)
-                # 操作ログを抽出してTSV保存 (元ファイルベースの加工)
-                # 元のTSVファイルパス
-                original_tsv_path = os.path.splitext(self.video_filepath)[0] + ".tsv"
+                # 字幕ファイルの生成 (複数対応)
+                # 利用可能な ShortcutManager を取得 (VideoCropperApp経由)
+                shortcut_mgr = getattr(self, 'shortcut_manager', None)
                 
-                # ベースファイル名 (拡張子なし)
-                base_name = os.path.splitext(save_path)[0]
-                tsv_save_path = f"{base_name}.tsv"
-
-                if os.path.exists(original_tsv_path):
-                    try:
-                        with open(original_tsv_path, 'r', encoding='utf-8', newline='') as f_in, \
-                             open(tsv_save_path, 'w', encoding='utf-8', newline='') as f_out:
-                            
-                            reader = csv.reader(f_in, delimiter='\t')
-                            writer = csv.writer(f_out, delimiter='\t')
-                            
-                            header = next(reader, None)
-                            if header:
-                                writer.writerow(header)
-                                
-                                # 時間列のインデックスを探す
-                                time_col_idx = -1
-                                for i, col_name in enumerate(header):
-                                    if col_name.lower() in ["timestamp", "time"]:
-                                        time_col_idx = i
-                                        break
-                                
-                                if time_col_idx >= 0:
-                                    for row in reader:
-                                        try:
-                                            # 時間を取得
-                                            t_val = float(row[time_col_idx])
-                                            
-                                            # フィルタリング
-                                            if self.start_time <= t_val <= self.end_time:
-                                                # 時間シフト
-                                                new_t = t_val - self.start_time
-                                                # 値を更新 (小数点3桁まで)
-                                                row[time_col_idx] = f"{new_t:.3f}"
-                                                writer.writerow(row)
-                                        except ValueError:
-                                            # 数値変換できない行はそのまま書き出すか、スキップするか...
-                                            # ここでは安全のためそのまま書き出す（ヘッダー以外のメタ行の可能性）
-                                            # ただしフィルタリングできないので、明らかにデータ行なら除外したいが
-                                            # 形式不明なので書き出しておくのが無難か
-                                            pass
-                                else:
-                                    # 時間列が見つからない場合は単純にコピーするしかない（トリミング不可）
-                                    # あるいは警告を出すか。ここでは全コピー。
-                                    for row in reader:
-                                        writer.writerow(row)
-
-                    except Exception as e:
-                        print(f"TSV process failed: {e}")
-                        # 失敗時はフォールバックへ
-
-                # 元ファイルがない、または読み込みに失敗した場合のフォールバック
-                # メモリ内の trajectory_data から生成
-                elif hasattr(self, 'trajectory_data') and self.trajectory_data:
-                    extracted_log = []
-                    # (time, x, y, click, keys)
-                    for row in self.trajectory_data:
-                        r_t = row[0]
-                        if self.start_time <= r_t <= self.end_time:
-                            rel_t = r_t - self.start_time
-                            extracted_log.append([rel_t] + list(row[1:]))
+                # フェード時間と最大スタック数を取得
+                fade_dur = theme.get("input_overlay", {}).get("fade_duration", 1.0)
+                max_stack = theme.get("input_overlay", {}).get("max_stack", 3)
+                
+                # 独自TSV出力 (export_tsv が True の場合)
+                if exp_settings.get("export_tsv", True):
+                    base_name = os.path.splitext(save_path)[0]
+                    tsv_path = f"{base_name}.tsv"
                     
-                    if extracted_log:
-                        try:
-                            with open(tsv_save_path, 'w', newline='', encoding='utf-8') as f:
-                                writer = csv.writer(f, delimiter='\t')
-                                # recoder_core.py の形式に合わせる ("frame" はメモリデータにはないので省略するか、0で埋めるか)
-                                # ここでは既存の ChulipVideo 実装に合わせておくが、ヘッダー名を timestamp にする
-                                writer.writerow(['timestamp', 'frame', 'x', 'y', 'click', 'keys'])
-                                for r in extracted_log:
-                                    # (rel_t, frame_idx, x, y, click, keys) 
-                                    # trajectory_data は (time, frame_idx, x, y, click, keys) なので
-                                    # r は [rel_t, frame_idx, x, y, click, keys] となっているはず
-                                    writer.writerow(r)
-                        except Exception as e:
-                            print(f"Log export fallback failed: {e}")
+                    try:
+                        # trajectory_data から生成
+                        if hasattr(self, 'trajectory_data') and self.trajectory_data:
+                            content = overlay_utils.generate_tsv_content(
+                                self.trajectory_data, self.start_time, self.end_time, shortcut_mgr,
+                                fps=self.fps
+                            )
+                            # ヘッダー付与 (既存互換)
+                            with open(tsv_path, 'w', encoding='utf-8', newline='') as f:
+                                # 元の実装に合わせてヘッダーを出力
+                                f.write("timestamp\tframe\tx\ty\tclick\tkeys\n")
+                                f.write(content)
+                        else:
+                            # trajectory_dataがない場合は何もしない(動画ロード前など)
+                            pass
+                    except Exception as e:
+                        print(f"TSV export failed: {e}")
+
+                # SRT出力
+                if exp_settings.get("export_srt", False):
+                    base_name = os.path.splitext(save_path)[0]
+                    srt_path = f"{base_name}.srt"
+                    try:
+                        if hasattr(self, 'trajectory_data') and self.trajectory_data:
+                            content = overlay_utils.generate_srt_content(
+                                self.trajectory_data, self.start_time, self.end_time,
+                                shortcut_mgr, fade_dur, max_stack
+                            )
+                            with open(srt_path, 'w', encoding='utf-8') as f:
+                                f.write(content)
+                    except Exception as e:
+                        print(f"SRT export failed: {e}")
+
+                # VTT出力
+                if exp_settings.get("export_vtt", False):
+                    base_name = os.path.splitext(save_path)[0]
+                    vtt_path = f"{base_name}.vtt"
+                    try:
+                        if hasattr(self, 'trajectory_data') and self.trajectory_data:
+                            content = overlay_utils.generate_vtt_content(
+                                self.trajectory_data, self.start_time, self.end_time,
+                                shortcut_mgr, fade_dur, max_stack
+                            )
+                            with open(vtt_path, 'w', encoding='utf-8') as f:
+                                f.write(content)
+                    except Exception as e:
+                        print(f"VTT export failed: {e}")
 
                 def _finish():
                     progress_win.destroy()

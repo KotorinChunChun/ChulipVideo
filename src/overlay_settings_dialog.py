@@ -110,6 +110,11 @@ class InputOverlaySettingsDialog:
         notebook.add(tab_theme, text="テーマ")
         self._build_theme_tab(tab_theme)
 
+        # タブ4: エクスポート
+        tab_export = ttk.Frame(notebook)
+        notebook.add(tab_export, text="エクスポート")
+        self._build_export_tab(tab_export)
+
         # 下部ボタン
         frame_btns = tk.Frame(root)
         frame_btns.pack(fill=tk.X, padx=10, pady=10)
@@ -349,6 +354,56 @@ class InputOverlaySettingsDialog:
             self.theme[key] = var.get()
             self._on_ui_change()
         except: pass
+
+    def _build_export_tab(self, parent):
+        """エクスポート設定タブの構築"""
+        # 設定の取得
+        if "export_settings" not in self.theme:
+            self.theme["export_settings"] = {
+                "subtitle_format": "none",
+                "subtitles_embed": False
+            }
+        self.exp_cfg = self.theme["export_settings"]
+
+        frame = tk.Frame(parent, padx=20, pady=20)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        # --- 字幕出力設定 ---
+        lf_sub = tk.LabelFrame(frame, text="字幕出力設定", padx=15, pady=15, font=self.large_font)
+        lf_sub.pack(fill=tk.X, pady=10)
+
+        # 埋め込み設定
+        self.var_sub_embed = tk.BooleanVar(value=self.exp_cfg.get("subtitles_embed", False))
+        chk_embed = tk.Checkbutton(lf_sub, text="字幕等を動画へ埋め込み (映像に焼き付ける)", variable=self.var_sub_embed, font=self.large_font)
+        chk_embed.pack(anchor=tk.W, pady=(0, 10))
+        chk_embed.config(command=self._on_ui_change)
+
+        # セパレータ
+        ttk.Separator(lf_sub, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+
+        tk.Label(lf_sub, text="外部字幕ファイル出力:", font=self.bold_font if hasattr(self, 'bold_font') else self.large_font).pack(anchor=tk.W, pady=(0, 5))
+
+        # チェックボックス用フレーム
+        f_checks = tk.Frame(lf_sub)
+        f_checks.pack(fill=tk.X, padx=10)
+
+        # 独自TSV
+        self.var_exp_tsv = tk.BooleanVar(value=self.exp_cfg.get("export_tsv", True))
+        chk_tsv = tk.Checkbutton(f_checks, text="独自TSV形式 (.tsv) - 操作ログ生データ", variable=self.var_exp_tsv, font=self.large_font, command=self._on_ui_change)
+        chk_tsv.pack(anchor=tk.W, pady=2)
+        add_tooltip(chk_tsv, "詳細な操作ログ（座標、キー、クリック）を含むTSVファイルを出力します")
+
+        # VTT
+        self.var_exp_vtt = tk.BooleanVar(value=self.exp_cfg.get("export_vtt", False))
+        chk_vtt = tk.Checkbutton(f_checks, text="VTT形式 (.vtt) - WebVTT字幕", variable=self.var_exp_vtt, font=self.large_font, command=self._on_ui_change)
+        chk_vtt.pack(anchor=tk.W, pady=2)
+        add_tooltip(chk_vtt, "Web動画用のVTT形式で字幕ファイルを出力します")
+
+        # SRT
+        self.var_exp_srt = tk.BooleanVar(value=self.exp_cfg.get("export_srt", False))
+        chk_srt = tk.Checkbutton(f_checks, text="SRT形式 (.srt) - YouTube等用字幕", variable=self.var_exp_srt, font=self.large_font, command=self._on_ui_change)
+        chk_srt.pack(anchor=tk.W, pady=2)
+        add_tooltip(chk_srt, "動画のタイムスタンプに合わせた字幕ファイルを出力します")
 
     def _build_subtitle_tab(self, parent):
         self._create_preview_canvas(parent, "subtitle")
@@ -802,21 +857,38 @@ class InputOverlaySettingsDialog:
 
             self.k_cfg["position"] = self.var_sub_pos.get()
             self.k_cfg["v_position"] = self.var_v_pos.get()
-            self.k_cfg["max_stack"] = self.var_sub_stack.get()
-            self.k_cfg["fade_duration"] = self.var_sub_dur.get()
-            self.k_cfg["offset_x"] = self.var_off_x.get()
-            self.k_cfg["offset_y"] = self.var_off_y.get()
-            self.k_cfg["text_offset_y"] = self.var_sub_y.get()
-            self.k_cfg["padding_y"] = self.var_sub_pad_y.get()
+            self.k_cfg["max_stack"] = int(self.var_sub_stack.get())
+            self.k_cfg["fade_duration"] = float(self.var_sub_dur.get())
+            self.k_cfg["offset_x"] = int(self.var_off_x.get())
+            self.k_cfg["offset_y"] = int(self.var_off_y.get())
+            self.k_cfg["text_offset_y"] = int(self.var_sub_y.get())
+            self.k_cfg["padding_y"] = int(self.var_sub_pad_y.get())
             self.k_cfg["font_family"] = self.var_sub_font.get()
-            self.k_cfg["font_size"] = self.var_f_size.get()
-        except: pass
+            self.k_cfg["font_size"] = int(self.var_f_size.get())
+
+            # エクスポート設定の反映 (初期化されていない場合を考慮)
+            # _on_apply に移動するため、ここでは削除
+            # if hasattr(self, 'exp_cfg'):
+            #     self.exp_cfg["subtitles_embed"] = self.var_sub_embed.get()
+            #     self.exp_cfg["subtitle_format"] = self.var_sub_fmt.get()
+
+        except Exception as e:
+            # print(f"UI update logic error: {e}")
+            pass
 
         self._refresh_previews()
 
     def _on_apply(self):
         """適用ボタン: 編集内容を元のオブジェクトに反映して閉じる"""
         self.app.suppress_shortcuts = False
+
+        # エクスポート設定を反映
+        if hasattr(self, 'exp_cfg'):
+            self.exp_cfg["subtitles_embed"] = self.var_sub_embed.get()
+            self.exp_cfg["export_tsv"] = self.var_exp_tsv.get()
+            self.exp_cfg["export_vtt"] = self.var_exp_vtt.get()
+            self.exp_cfg["export_srt"] = self.var_exp_srt.get()
+
         # 親の config を更新
         self.original_config["theme"] = self.config["theme"]
         # 反映（再描画など）を呼び出し
